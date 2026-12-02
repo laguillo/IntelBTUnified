@@ -22,6 +22,7 @@
 #include <IOKit/usb/IOUSBHostDevice.h>
 #include <sys/random.h>
 #include <sys/ubc.h>
+#include <kern/thread_call.h>
 
 #include "Devices.h"
 
@@ -80,6 +81,10 @@ static bool isIntelBluetooth(IOUSBHostDevice *dev) {
 
 static IOReturn newHostDeviceRequest(void *that, IOService *provider, StandardUSB::DeviceRequest &request, void *data, IOMemoryDescriptor *descriptor, unsigned int &length, IOUSBHostCompletion *completion, unsigned int timeout);
 
+// La peticion es sincrona: con timeout 0 (sin limite) un controlador colgado bloquearia el hilo
+// que esta enviando el scan. El comando extra nunca espera mas de esto.
+static constexpr unsigned int kExtraTimeoutMS = 1000;
+
 static void sendRandomAddress(void *that, IOService *provider, unsigned int timeout) {
     StandardUSB::DeviceRequest req {};
     req.bmRequestType = makeDeviceRequestbmRequestType(kRequestDirectionOut, kRequestTypeClass, kRequestRecipientInterface);
@@ -94,7 +99,8 @@ static void sendRandomAddress(void *that, IOService *provider, unsigned int time
     if (desc) {
         ret = desc->prepare(kIODirectionOut);
         if (ret == kIOReturnSuccess) {
-            ret = FunctionCast(newHostDeviceRequest, oldHostDeviceRequest)(that, provider, req, nullptr, desc, len, nullptr, timeout);
+            ret = FunctionCast(newHostDeviceRequest, oldHostDeviceRequest)(that, provider, req, nullptr, desc, len, nullptr,
+                                                                                   (timeout == 0 || timeout > kExtraTimeoutMS) ? kExtraTimeoutMS : timeout);
             desc->complete(kIODirectionOut);
         }
         desc->release();
@@ -290,9 +296,19 @@ static inline bool searchAndPatchWithMask(PatchId id, const char *name, const vo
 // y launchd lo reinicia en bucle (el Bluetooth se enciende y apaga solo) hasta que la pagina
 // parcheada tambien sale de memoria. Visto en macOS 26.7.2 y 26.7.3; afecta igual a BlueToolFixup.
 //
-// Remedio: antes de cada pagein de esos binarios se desalojan las paginas parcheadas del mismo
-// bloque. APFS lee entonces el bloque original, y la pagina parcheada, cuando se vuelva a usar, se
-// carga de nuevo y pasa otra vez por cs_validate_page, que la vuelve a parchear.
+// Remedio 1 (desalojo): antes de cada pagein de esos binarios se desalojan las paginas parcheadas
+// del mismo bloque. APFS lee entonces el bloque original, y la pagina parcheada, cuando se vuelva a
+// usar, se carga de nuevo y pasa otra vez por cs_validate_page, que la vuelve a parchear.
+//
+// Problema 2 (revalidacion, ForbiddenItlwm #62): macOS tambien puede volver a validar una pagina
+// que sigue en memoria con los parches puestos. Validar esos bytes contra la firma no cuadra, la
+// pagina queda marcada como tainted y el sistema mata a bluetoothd ("Code Signature Invalid").
+//
+// Remedio 2 (revalidacion): de cada pagina parcheada se guardan los bytes originales y los
+// parcheados. Si llega a validacion una pagina registrada cuyo contenido es exactamente el
+// parcheado, se le devuelven los bytes originales, se valida y despues el paso normal de parches la
+// vuelve a parchear (los patrones originales estan otra vez). Se hace con un lock que se mantiene
+// durante la validacion, por eso es un mutex y no un spinlock.
 
 static constexpr off_t kCompressionChunk = 0x10000;
 static constexpr size_t kMaxPatchedPages = 32;
@@ -301,13 +317,27 @@ struct PatchedPage {
     vnode_t vp;
     uint32_t vid;
     off_t offset;
+    uint8_t *original;  // bytes antes de que ningun hook de la cadena la tocara
+    uint8_t *patched;   // bytes tal como los dejaron nuestros parches
 };
 
 static PatchedPage patchedPages[kMaxPatchedPages];
 static size_t patchedPageCount = 0;
 static size_t patchedPageNext = 0;
-static IOSimpleLock *patchedPagesLock = nullptr;
+static IOLock *patchedPagesLock = nullptr;  // nullptr = tabla inactiva
+static uint8_t *patchedPagesBlock = nullptr;
+static constexpr size_t kPatchedPagesBlockSize = kMaxPatchedPages * 2 * PAGE_SIZE + PAGE_SIZE;
+static uint8_t *scratchPage = nullptr;      // ultimo PAGE_SIZE del bloque, compartido (se usa con el lock)
+static bool evictEnabled = false;
+static bool revalidateEnabled = false;
 static bool evictionLogged = false;
+static bool revalidationLogged = false;
+
+// Contadores publicados en el registro (solo desde publishCall, nunca desde los hooks).
+static uint32_t evictionCount = 0;
+static uint32_t revalidationCount = 0;
+static uint32_t revalidationFailureCount = 0;
+static thread_call_t publishCall = nullptr;
 
 using t_ubc_msync = errno_t (*)(vnode_t, off_t, off_t, off_t *, int);
 using t_vnode_vid = uint32_t (*)(vnode_t);
@@ -315,11 +345,34 @@ static t_ubc_msync ubcMsync = nullptr;
 static t_vnode_vid vnodeVid = nullptr;
 static mach_vm_address_t orig_vnode_pagein {};
 
-static void rememberPatchedPage(vnode_t vp, off_t offset) {
-    if (patchedPagesLock == nullptr)
+static void publishCounters(thread_call_param_t, thread_call_param_t) {
+    auto self = ADDPR(selfInstance);
+    if (self == nullptr)
         return;
-    uint32_t vid = vnodeVid(vp);
-    IOSimpleLockLock(patchedPagesLock);
+    self->setProperty("PatchedPages", (unsigned long long)__atomic_load_n(&patchedPageCount, __ATOMIC_RELAXED), 32);
+    self->setProperty("Evictions", (unsigned long long)__atomic_load_n(&evictionCount, __ATOMIC_RELAXED), 32);
+    self->setProperty("Revalidations", (unsigned long long)__atomic_load_n(&revalidationCount, __ATOMIC_RELAXED), 32);
+    self->setProperty("RevalidationFailures", (unsigned long long)__atomic_load_n(&revalidationFailureCount, __ATOMIC_RELAXED), 32);
+}
+
+static void releasePatchedTable() {
+    if (patchedPagesLock != nullptr) {
+        IOLockFree(patchedPagesLock);
+        patchedPagesLock = nullptr;
+    }
+    if (patchedPagesBlock != nullptr) {
+        IOFree(patchedPagesBlock, kPatchedPagesBlockSize);
+        patchedPagesBlock = nullptr;
+        scratchPage = nullptr;
+    }
+    if (publishCall != nullptr) {
+        thread_call_free(publishCall);
+        publishCall = nullptr;
+    }
+}
+
+// Con patchedPagesLock cogido. Devuelve true si la entrada es nueva o sustituye a otra.
+static bool rememberPatchedPage(vnode_t vp, uint32_t vid, off_t offset, const uint8_t *original, const uint8_t *patched) {
     size_t count = __atomic_load_n(&patchedPageCount, __ATOMIC_RELAXED);
     size_t slot = count;
     for (size_t i = 0; i < count; i++) {
@@ -328,7 +381,9 @@ static void rememberPatchedPage(vnode_t vp, off_t offset) {
             break;
         }
     }
+    bool fresh = false;
     if (slot == count) {
+        fresh = true;
         if (count < kMaxPatchedPages) {
             __atomic_store_n(&patchedPageCount, count + 1, __ATOMIC_RELEASE);
         } else {
@@ -338,8 +393,10 @@ static void rememberPatchedPage(vnode_t vp, off_t offset) {
     }
     patchedPages[slot].vid = vid;
     patchedPages[slot].offset = offset;
+    memcpy(patchedPages[slot].original, original, PAGE_SIZE);
+    memcpy(patchedPages[slot].patched, patched, PAGE_SIZE);
     __atomic_store_n(&patchedPages[slot].vp, vp, __ATOMIC_RELEASE);
-    IOSimpleLockUnlock(patchedPagesLock);
+    return fresh;
 }
 
 // Llamado al principio de cada vnode_pagein del sistema: tiene que ser barato cuando el vnode no es
@@ -359,7 +416,8 @@ static void evictPatchedNeighbours(vnode_t vp, off_t start, off_t size) {
     off_t victims[kMaxPatchedPages];
     size_t victimCount = 0;
 
-    IOSimpleLockLock(patchedPagesLock);
+    // ubc_msync nunca se llama con el lock cogido: se copian las victimas, se suelta y se desaloja.
+    IOLockLock(patchedPagesLock);
     for (size_t i = 0; i < patchedPageCount; i++) {
         auto &page = patchedPages[i];
         // Las paginas del propio rango estan ausentes (son las que se cargan) y alguna esta marcada
@@ -368,16 +426,19 @@ static void evictPatchedNeighbours(vnode_t vp, off_t start, off_t size) {
             (page.offset < start || page.offset >= end))
             victims[victimCount++] = page.offset;
     }
-    IOSimpleLockUnlock(patchedPagesLock);
+    IOLockUnlock(patchedPagesLock);
 
     for (size_t i = 0; i < victimCount; i++) {
         errno_t err = ubcMsync(vp, victims[i], victims[i] + PAGE_SIZE, nullptr, UBC_INVALIDATE);
+        __atomic_fetch_add(&evictionCount, 1, __ATOMIC_RELAXED);
         if (!__atomic_exchange_n(&evictionLogged, true, __ATOMIC_RELAXED))
             SYSLOG(MODULE_BTLFX, "evicting patched page 0x%llx before pagein 0x%llx+0x%llx (err %d); further evictions are not logged",
                    (unsigned long long)victims[i], (unsigned long long)start, (unsigned long long)size, err);
         DBGLOG(MODULE_BTLFX, "evicted patched page 0x%llx before pagein 0x%llx+0x%llx (err %d)",
                (unsigned long long)victims[i], (unsigned long long)start, (unsigned long long)size, err);
     }
+    if (victimCount != 0 && publishCall != nullptr)
+        thread_call_enter(publishCall);
 }
 
 static int patched_vnode_pagein(vnode_t vp, upl_t upl, upl_offset_t upl_offset, vm_object_offset_t f_offset, upl_size_t size, int flags, int *errorp) {
@@ -386,35 +447,91 @@ static int patched_vnode_pagein(vnode_t vp, upl_t upl, upl_offset_t upl_offset, 
     return FunctionCast(patched_vnode_pagein, orig_vnode_pagein)(vp, upl, upl_offset, f_offset, size, flags, errorp);
 }
 
+// Aplica los parches de BlueTool (blueTool) o bluetoothd; devuelve si alguno coincidio.
+static bool applyPatches(bool blueTool, const void *data, const char *path) {
+    bool patched = false;
+    if (blueTool) {
+        patched |= searchAndPatch(PatchSkipUpdate, "skip firmware auto-update", data, PAGE_SIZE, path, kSkipUpdateFilePathOriginal, kSkipUpdateFilePathPatched);
+        if (shouldPatchBoardId)
+            patched |= searchAndPatch(PatchBlueToolBid, "board-id", data, PAGE_SIZE, path, boardIdsWithUSBBluetooth[0], kBoardIdSize, BaseDeviceInfo::get().boardIdentifier, kBoardIdSize);
+    } else {
+        patched |= searchAndPatch(PatchVendor, "vendor check", data, PAGE_SIZE, path, kVendorCheckOriginal, kVendorCheckPatched);
+        patched |= searchAndPatch(PatchChipset, "chipset range check", data, PAGE_SIZE, path, kBadChipsetCheckOriginal, kBadChipsetCheckPatched);
+        if (getKernelVersion() >= KernelVersion::Ventura && getKernelVersion() < KernelVersion::Sequoia)
+            patched |= searchAndPatch(PatchChipset13, "chipset range check (13.3)", data, PAGE_SIZE, path, kBadChipsetCheckOriginal13_3, kBadChipsetCheckPatched13_3);
+        if (getKernelVersion() >= KernelVersion::Sequoia)
+            patched |= searchAndPatch(PatchChipset15, "chipset range check (15.4)", data, PAGE_SIZE, path, kBadChipsetCheckOriginal15_4, kBadChipsetCheckPatched15_4);
+        if (shouldPatchNvramCheck)
+            patched |= searchAndPatchWithMask(PatchNvram, "internal controller NVRAM check", data, PAGE_SIZE, path, kSkipInternalControllerNVRAMCheck13_3, sizeof(kSkipInternalControllerNVRAMCheck13_3), kSkipInternalControllerNVRAMCheckMask13_3, sizeof(kSkipInternalControllerNVRAMCheckMask13_3), kSkipInternalControllerNVRAMCheckPatched13_3, sizeof(kSkipInternalControllerNVRAMCheckPatched13_3));
+        if (shouldPatchBoardId)
+            patched |= searchAndPatch(PatchBtdBid, "board-id", data, PAGE_SIZE, path, boardIdsWithUSBBluetooth[0], kBoardIdSize, BaseDeviceInfo::get().boardIdentifier, kBoardIdSize);
+        if (shouldPatchAddress)
+            patched |= searchAndPatchWithMask(PatchAddress, "same-address check", data, PAGE_SIZE, path, kSkipAddressCheckOriginal, sizeof(kSkipAddressCheckOriginal), kSkipAddressCheckMask, sizeof(kSkipAddressCheckMask), kSkipAddressCheckPatched, sizeof(kSkipAddressCheckPatched));
+    }
+    return patched;
+}
+
 static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_object_offset_t page_offset, const void *data, int *validated_p, int *tainted_p, int *nx_p) {
+    if (data == nullptr) {
+        FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
+        return;
+    }
     char path[PATH_MAX];
     int pathlen = PATH_MAX;
-    FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
     static constexpr size_t dirLength = sizeof("/usr/sbin/")-1;
+    bool blueTool = false;
+    bool target = false;
     if (vn_getpath(vp, path, &pathlen) == 0 && UNLIKELY(strncmp(path, "/usr/sbin/", dirLength) == 0)) {
-        bool patched = false;
-        if (strcmp(path + dirLength, "BlueTool") == 0) {
-            patched |= searchAndPatch(PatchSkipUpdate, "skip firmware auto-update", data, PAGE_SIZE, path, kSkipUpdateFilePathOriginal, kSkipUpdateFilePathPatched);
-            if (shouldPatchBoardId)
-                patched |= searchAndPatch(PatchBlueToolBid, "board-id", data, PAGE_SIZE, path, boardIdsWithUSBBluetooth[0], kBoardIdSize, BaseDeviceInfo::get().boardIdentifier, kBoardIdSize);
-        }
-        else if (strcmp(path + dirLength, "bluetoothd") == 0) {
-            patched |= searchAndPatch(PatchVendor, "vendor check", data, PAGE_SIZE, path, kVendorCheckOriginal, kVendorCheckPatched);
-            patched |= searchAndPatch(PatchChipset, "chipset range check", data, PAGE_SIZE, path, kBadChipsetCheckOriginal, kBadChipsetCheckPatched);
-            if (getKernelVersion() >= KernelVersion::Ventura && getKernelVersion() < KernelVersion::Sequoia)
-                patched |= searchAndPatch(PatchChipset13, "chipset range check (13.3)", data, PAGE_SIZE, path, kBadChipsetCheckOriginal13_3, kBadChipsetCheckPatched13_3);
-            if (getKernelVersion() >= KernelVersion::Sequoia)
-                patched |= searchAndPatch(PatchChipset15, "chipset range check (15.4)", data, PAGE_SIZE, path, kBadChipsetCheckOriginal15_4, kBadChipsetCheckPatched15_4);
-            if (shouldPatchNvramCheck)
-                patched |= searchAndPatchWithMask(PatchNvram, "internal controller NVRAM check", data, PAGE_SIZE, path, kSkipInternalControllerNVRAMCheck13_3, sizeof(kSkipInternalControllerNVRAMCheck13_3), kSkipInternalControllerNVRAMCheckMask13_3, sizeof(kSkipInternalControllerNVRAMCheckMask13_3), kSkipInternalControllerNVRAMCheckPatched13_3, sizeof(kSkipInternalControllerNVRAMCheckPatched13_3));
-            if (shouldPatchBoardId)
-                patched |= searchAndPatch(PatchBtdBid, "board-id", data, PAGE_SIZE, path, boardIdsWithUSBBluetooth[0], kBoardIdSize, BaseDeviceInfo::get().boardIdentifier, kBoardIdSize);
-            if (shouldPatchAddress)
-                patched |= searchAndPatchWithMask(PatchAddress, "same-address check", data, PAGE_SIZE, path, kSkipAddressCheckOriginal, sizeof(kSkipAddressCheckOriginal), kSkipAddressCheckMask, sizeof(kSkipAddressCheckMask), kSkipAddressCheckPatched, sizeof(kSkipAddressCheckPatched));
-        }
-        if (patched)
-            rememberPatchedPage(vp, (off_t)page_offset);
+        blueTool = strcmp(path + dirLength, "BlueTool") == 0;
+        target = blueTool || strcmp(path + dirLength, "bluetoothd") == 0;
     }
+    if (!target) {
+        FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
+        return;
+    }
+
+    IOLock *lock = patchedPagesLock;
+    if (lock == nullptr) {
+        // Tabla inactiva: validar y parchear, como antes de la proteccion.
+        FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
+        applyPatches(blueTool, data, path);
+        return;
+    }
+
+    bool again = false, failed = false, registered = false;
+    IOLockLock(lock);
+    uint32_t vid = vnodeVid(vp);
+    if (revalidateEnabled) {
+        size_t count = __atomic_load_n(&patchedPageCount, __ATOMIC_RELAXED);
+        for (size_t i = 0; i < count; i++) {
+            auto &rec = patchedPages[i];
+            if (rec.vp == vp && rec.vid == vid && rec.offset == (off_t)page_offset && memcmp(data, rec.patched, PAGE_SIZE) == 0) {
+                memcpy(const_cast<void *>(data), rec.original, PAGE_SIZE);
+                again = true;
+                break;
+            }
+        }
+    }
+    memcpy(scratchPage, data, PAGE_SIZE);
+
+    FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
+    bool patched = applyPatches(blueTool, data, path);
+
+    if (again) {
+        __atomic_fetch_add(&revalidationCount, 1, __ATOMIC_RELAXED);
+        failed = !(validated_p && *validated_p) || (tainted_p && *tainted_p);
+        if (failed)
+            __atomic_fetch_add(&revalidationFailureCount, 1, __ATOMIC_RELAXED);
+    }
+    if (patched)
+        registered = rememberPatchedPage(vp, vid, (off_t)page_offset, scratchPage, static_cast<const uint8_t *>(data));
+    IOLockUnlock(lock);
+
+    if (again && !__atomic_exchange_n(&revalidationLogged, true, __ATOMIC_RELAXED))
+        SYSLOG(MODULE_BTLFX, "page 0x%llx of %s was validated again with the patches applied; it was checked with its original bytes (%s); further revalidations are not logged",
+               (unsigned long long)page_offset, path, failed ? "validation FAILED" : "validation ok");
+    if ((again || registered) && publishCall != nullptr)
+        thread_call_enter(publishCall);
 }
 
 static void processPatcher(KernelPatcher &patcher) {
@@ -436,31 +553,62 @@ static void processPatcher(KernelPatcher &patcher) {
         shouldPatchAddress = checkKernelArgument("-btlfxallowanyaddr");
     if (getKernelVersion() <= KernelVersion::Sonoma)
         shouldPatchNvramCheck = checkKernelArgument("-btlfxnvramcheck");
+
     // Antes que cs_validate_page: si esto falla no se registra ninguna pagina y todo sigue como antes.
-    if (checkKernelArgument("-ibtnoevict")) {
+    evictEnabled = !checkKernelArgument("-ibtnoevict");
+    revalidateEnabled = !checkKernelArgument("-ibtnorevalidate");
+    if (!evictEnabled)
         SYSLOG(MODULE_BTLFX, "-ibtnoevict: patched pages are not evicted before pagein");
-    } else {
+    if (!revalidateEnabled)
+        SYSLOG(MODULE_BTLFX, "-ibtnorevalidate: patched pages are not checked with their original bytes on revalidation");
+
+    vnodeVid = reinterpret_cast<t_vnode_vid>(patcher.solveSymbol(KernelPatcher::KernelID, "_vnode_vid"));
+    if (vnodeVid == nullptr)
+        patcher.clearError();
+    if (evictEnabled) {
         ubcMsync = reinterpret_cast<t_ubc_msync>(patcher.solveSymbol(KernelPatcher::KernelID, "_ubc_msync"));
-        if (ubcMsync == nullptr)
+        if (ubcMsync == nullptr) {
             patcher.clearError();
-        vnodeVid = reinterpret_cast<t_vnode_vid>(patcher.solveSymbol(KernelPatcher::KernelID, "_vnode_vid"));
-        if (vnodeVid == nullptr)
-            patcher.clearError();
-        if (ubcMsync != nullptr && vnodeVid != nullptr) {
-            patchedPagesLock = IOSimpleLockAlloc();
-            KernelPatcher::RouteRequest pageinRoute("_vnode_pagein", patched_vnode_pagein, orig_vnode_pagein);
-            if (patchedPagesLock == nullptr || !patcher.routeMultipleLong(KernelPatcher::KernelID, &pageinRoute, 1)) {
-                SYSLOG(MODULE_BTLFX, "failed to route vnode_pagein, patched pages will not be evicted");
-                patcher.clearError();
-                if (patchedPagesLock != nullptr) {
-                    IOSimpleLockFree(patchedPagesLock);
-                    patchedPagesLock = nullptr;
-                }
-            }
-        } else {
-            SYSLOG(MODULE_BTLFX, "failed to resolve ubc_msync/vnode_vid, patched pages will not be evicted");
+            SYSLOG(MODULE_BTLFX, "failed to resolve ubc_msync, patched pages will not be evicted");
+            evictEnabled = false;
         }
     }
+    if (vnodeVid == nullptr) {
+        SYSLOG(MODULE_BTLFX, "failed to resolve vnode_vid, patched pages will not be evicted nor revalidated");
+        evictEnabled = revalidateEnabled = false;
+    }
+
+    if (evictEnabled || revalidateEnabled) {
+        patchedPagesLock = IOLockAlloc();
+        patchedPagesBlock = static_cast<uint8_t *>(IOMalloc(kPatchedPagesBlockSize));
+        if (patchedPagesLock == nullptr || patchedPagesBlock == nullptr) {
+            SYSLOG(MODULE_BTLFX, "failed to allocate the patched pages table, patched pages will not be evicted nor revalidated");
+            releasePatchedTable();
+            evictEnabled = revalidateEnabled = false;
+        } else {
+            bzero(patchedPagesBlock, kPatchedPagesBlockSize);
+            for (size_t i = 0; i < kMaxPatchedPages; i++) {
+                patchedPages[i].original = patchedPagesBlock + (2 * i) * PAGE_SIZE;
+                patchedPages[i].patched = patchedPagesBlock + (2 * i + 1) * PAGE_SIZE;
+            }
+            scratchPage = patchedPagesBlock + kMaxPatchedPages * 2 * PAGE_SIZE;
+            publishCall = thread_call_allocate(publishCounters, nullptr);
+            if (publishCall == nullptr)
+                SYSLOG(MODULE_BTLFX, "failed to allocate the counters thread call, counters will not be published");
+        }
+    }
+    if (evictEnabled) {
+        KernelPatcher::RouteRequest pageinRoute("_vnode_pagein", patched_vnode_pagein, orig_vnode_pagein);
+        if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &pageinRoute, 1)) {
+            SYSLOG(MODULE_BTLFX, "failed to route vnode_pagein, patched pages will not be evicted");
+            patcher.clearError();
+            evictEnabled = false;
+            if (!revalidateEnabled)
+                releasePatchedTable();
+        }
+    }
+    SYSLOG(MODULE_BTLFX, "patched page protections: eviction=%d revalidation=%d", evictEnabled, revalidateEnabled);
+
     KernelPatcher::RouteRequest csRoute("_cs_validate_page", patched_cs_validate_page, orig_cs_validate);
     if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &csRoute, 1))
         SYSLOG(MODULE_BTLFX, "failed to route cs validation pages");
