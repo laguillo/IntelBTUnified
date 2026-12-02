@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | Tested | **Intel AX210** (USB `8087:0032`), macOS 26.7 (Tahoe), Core i7‑6700T, OpenCore, Lilu 1.7.3. Loads the firmware, connects and plays A2DP audio (classic Bluetooth headphones). |
-| Untested | The other chips in `devices.txt`, macOS 12 – 25, and BLE devices (the random-address patch only matters for BLE). |
+| Untested | The other chips in `devices.txt`, macOS 12 – 25, and BLE devices (the random-address patch only matters for BLE). The revalidation protection (see below) has not been seen acting yet: it only triggers after many hours of uptime. Pairing of new BLE HID devices (mice, keyboards) is not covered (see the note under ForbiddenItlwm). |
 | Unconfirmed | The kernel log lines from the patches (`ibtp`, `btlfx`): the `dmesg` buffer had already lost them when it was checked. |
 
 Use at your own risk: this is unsigned kernel code. Keep the original kexts around so you can roll back.
@@ -48,6 +48,7 @@ An ID that is not in the table is rejected instead of being silently treated as 
 | `-btlfxallowanyaddr` | Skips the "same address as the internal module" check (macOS 12.4+). |
 | `-btlfxnvramcheck` | Skips the internal-controller NVRAM check (macOS 14 or earlier). |
 | `-ibtnoevict` | Does not evict patched pages before a pagein (see below). Only for diagnosis: brings back the `bluetoothd` crash loop. |
+| `-ibtnorevalidate` | Does not validate patched pages with their original bytes (see below). Only for diagnosis: leaves `bluetoothd` exposed to the "Code Signature Invalid" kills described below. |
 
 ### With ForbiddenItlwm (AirDrop)
 
@@ -61,6 +62,11 @@ part (`IOUSBHostDevice::deviceRequest`), and Lilu panics if two plugins hook the
 - After rebooting, `ioreg -l -w0 -d1 | grep '"BTLEAdvHookRouted'` must show `1`.
 - Before updating macOS, boot once without `-btleadv`. If the update still fails, also disable `BTLEAdvFixup` and add
   `-ibtubluetooloff` for the update (ForbiddenItlwm's guide asks the same of `BlueToolFixup`).
+- Use `BTLEAdvFixup` 0.9.9 (ForbiddenItlwm v0.7.0-beta.1), or 0.9.8 only with the boot-arg `keepsyms=1` (0.9.8 can panic at boot without it).
+  0.9.9 has an open panic when another Lilu plugin hooks `_apfs_vnop_verify`; `-btleadvnoapfs` avoids it at the cost of its APFS fix
+  ([ForbiddenItlwm #121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). From 0.9.8 it also has the revalidation protection for
+  `bluetoothd` (see below). Its hook wraps this kext's (it loads later in `Kernel → Add`) and hands the original bytes back before calling
+  ours, so the two should coexist; they have not been tested together yet (on this Mac: `BTLEAdvFixup` 0.9.4).
 
 Tested on an Intel AX210 with macOS 26.7.3 (Tahoe), ForbiddenItlwm 0.6.0-beta.4 and BTLEAdvFixup 0.9.4: it boots without a panic,
 `BTLEAdvFixup`'s hooks are active, `awdl0` is up and Bluetooth is on. Another user reports it working on an AX210
@@ -69,12 +75,27 @@ works around the APFS crash loop described below in its own way (this one evicts
 `apfs_vnop_verify`), and both are active at once. ForbiddenItlwm's own guide supports only
 `IntelBluetoothFirmware` + `BlueToolFixup` + `BTLEAdvFixup`.
 
+Note on BLE pairing: ForbiddenItlwm's `INSTALL.md` says IntelBTPatcher/IntelBTUnified carries the fix for pairing new BLE mice and
+keyboards on Tahoe. **This kext does not have it** (neither does upstream's IntelBTPatcher 2.5.0). With `BTLEAdvFixup` + `-ibtupatchoff`
+`BTLEAdvFixup` provides that fix; without `BTLEAdvFixup`, a new BLE mouse or keyboard may not finish pairing on Tahoe
+([OpenIntelWireless/IntelBluetoothFirmware#514](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/issues/514)).
+
 ### Reading the kernel logs
 
 The kext's messages do not show up in `log show`; only in `sudo dmesg`. The default buffer (128 KB) fills up quickly; add the
 boot-arg `msgbuf=1048576`. Look for `ibt`, `ibtp`, `btlfx` and `IntelFirmware`. The `start (IntelBTPatcher=1 BlueToolFixup=1)` line
 shows which parts are enabled. You should see `ibtp: routed __ZN15IOUSBHostDevice13deviceRequest…` (unless `-ibtupatchoff`)
 and `btlfx: patched /usr/sbin/bluetoothd: …` lines (unless `-ibtubluetooloff`).
+
+The protections also keep counters on the plugin's registry service, so you can check them without `sudo dmesg`:
+
+```sh
+ioreg -rc IntelBTUnified | grep -E '"(PatchedPages|Evictions|Revalidations|RevalidationFailures)"'
+```
+
+`PatchedPages` is the number of patched pages recorded; `Evictions`, pages evicted before a pagein; `Revalidations`, pages validated again
+with the patches in place and checked against their original bytes; `RevalidationFailures`, those that still failed validation.
+They are updated when they change, so they may not appear until the first event.
 
 ## Building
 
@@ -95,7 +116,8 @@ Run `make clean` when you change `FW`. To pick another firmware, `FW` takes spac
 
 - **HCI patch (IntelBTPatcher):** it only acts on HCI commands from the Intel controllers in `devices.txt` (it used to inspect requests
   from *any* USB device); the random BLE address is generated per boot (it was a constant shared by every machine); lengths are
-  validated (underflow in `wLength - 3`); atomic state; no descriptor leak; macOS ≤ 11 support removed.
+  validated (underflow in `wLength - 3`); atomic state; no descriptor leak; macOS ≤ 11 support removed. The extra HCI command (random
+  address) now waits at most 1 s even if the original request had no timeout.
 - **`bluetoothd`/`BlueTool` patches (BlueToolFixup):** the same ones, and each logs a line the first time it is applied, so a pattern that
   stops matching after a macOS update shows up instead of failing silently.
 - **`bluetoothd` crash loop (Bluetooth turning itself on and off):** the patches are written into the file's page cache, and
@@ -103,6 +125,14 @@ Run `make clean` when you change `FW`. To pick another firmware, `FW` takes spac
   patched page still resident and a neighbour in the same chunk evicted, the pagein fails (`compressed data hash mismatch`),
   `bluetoothd` dies with `SIGBUS` and launchd restarts it over and over. Upstream BlueToolFixup has the same problem. The kext now
   hooks `vnode_pagein` and evicts the patched pages of the chunk first; they are re-read and re-patched when next used.
+- **`bluetoothd` "Code Signature Invalid" (new, not reproduced here):** macOS can validate again the signature of a `bluetoothd` page that is
+  still resident with the patches applied; the bytes do not match the signature and macOS kills `bluetoothd` with "Code Signature Invalid"
+  (Invalid Page), over and over. It happens after many hours of uptime. ForbiddenItlwm found it
+  ([#62](https://github.com/retropineaple/ForbiddenItlwm/issues/62)): in one user's reports, 5 of 20 deaths were on BlueToolFixup pages,
+  the same patches this kext applies; `BTLEAdvFixup` fixed it in 0.9.8. The kext now keeps the original bytes of every patched page of
+  `BlueTool`/`bluetoothd`; if a recorded page is validated with exactly the patched bytes, it is validated with its original bytes and
+  patched again afterwards. It is a different problem from the APFS `SIGBUS` loop above (which is fixed by evicting pages before the
+  pagein) and the two protections complement each other. `-ibtnorevalidate` disables only this one.
 - **Firmware driver:** a leaked `IOMemoryDescriptor` on every successful bulk write; `start()` error paths (PMstop, closing the device,
   the wrong `stop(this)` call); a leaked reference on `fw_name`; chip generation now taken from `devices.txt`; the uncompressed firmware size is
   stored when packaging instead of assuming 4×; its own `_start`/`_stop` removed, which overrode the ones from `libkmod`.
