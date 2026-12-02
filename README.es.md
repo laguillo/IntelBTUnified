@@ -55,8 +55,9 @@ Un ID que no esté en la tabla se rechaza en vez de tratarse como Gen2 en silenc
 El `BTLEAdvFixup.kext` de [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) engancha la misma función que la parte
 IntelBTPatcher (`IOUSBHostDevice::deviceRequest`), y Lilu entra en pánico si dos plugins enganchan la misma función. Para usar los dos:
 
-- Añade `-ibtupatchoff`: `BTLEAdvFixup` se encarga de lo que hacía esa parte. Añade también los flags del propio ForbiddenItlwm
-  (`-btleadv`, `-itlawdl…`, ver su [BOOT-FLAGS](https://github.com/retropineaple/ForbiddenItlwm/blob/main/docs/BOOT-FLAGS.md)).
+- Añade `-ibtupatchoff`: `BTLEAdvFixup` se encarga de lo que hacía esa parte. Añade también los flags del propio ForbiddenItlwm:
+  desde ForbiddenItlwm 0.7.0 solo `-btleadv`, porque su conjunto `-itlawdl…` viene activado por defecto; las versiones anteriores
+  necesitan el conjunto entero (ver su [BOOT-FLAGS](https://github.com/retropineaple/ForbiddenItlwm/blob/main/docs/BOOT-FLAGS.md)).
 - En `Kernel → Add`, pon `IntelBTUnified.kext` antes de `BTLEAdvFixup.kext`. `BTLEAdvFixup` tiene que cargarse después de los
   parches de BlueToolFixup, que aplica este kext.
 - Tras reiniciar, `ioreg -l -w0 -d1 | grep '"BTLEAdvHookRouted'` tiene que dar `1`.
@@ -68,8 +69,11 @@ IntelBTPatcher (`IOUSBHostDevice::deviceRequest`), y Lilu entra en pánico si do
   revalidación para `bluetoothd` (ver abajo). Su hook corre por fuera del de este kext (carga después en `Kernel → Add`) y le devuelve los
   bytes originales antes de llamarnos, así que los dos deberían convivir; aún no se han probado juntos (en este Mac: `BTLEAdvFixup` 0.9.4).
 
-Probado con un Intel AX210, macOS 26.7.3 (Tahoe), ForbiddenItlwm 0.6.0-beta.4 y BTLEAdvFixup 0.9.4: arranca sin panic, los hooks
-de `BTLEAdvFixup` están activos, `awdl0` está levantada y el Bluetooth encendido. Otro usuario informa de que le funciona con un AX210
+Probado con un Intel AX210 y macOS 26.7.3 (Tahoe): IntelBTUnified 1.2.0 con ForbiddenItlwm 0.7.0-beta.1 y BTLEAdvFixup 0.9.4
+(boot-args `debug=0x100 keepsyms=1 msgbuf=1048576 -ibtupatchoff -btleadv`). Arranca sin panic y `bluetoothd` sigue en marcha.
+Los hooks de `BTLEAdvFixup` están activos, `awdl0` está levantada y el planificador de AirDrop de ForbiddenItlwm está encendido.
+Los contadores de este kext se publican (`Evictions` 2 en los primeros minutos) y unos auriculares A2DP conectan. La 1.1.0 se probó
+igual con ForbiddenItlwm 0.6.0-beta.4 (y su conjunto `-itlawdl…`). Otro usuario informa de que la 1.1.0 le funciona con un AX210
 ([#2](https://github.com/laguillo/IntelBTUnified/pull/2#issuecomment-7117792255)). La estabilidad a largo plazo aún no está
 confirmada: cada kext esquiva a su manera el bucle de crashes de APFS que se describe más abajo (este desaloja páginas antes del
 pagein, `BTLEAdvFixup` engancha `apfs_vnop_verify`), y los dos están activos a la vez. La guía de ForbiddenItlwm solo da soporte a
