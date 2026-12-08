@@ -11,7 +11,7 @@
 |---|---|
 | Probado | **Intel AX210** (USB `8087:0032`), macOS 26.7 (Tahoe), Core i7‑6700T, OpenCore, Lilu 1.7.3. Carga el firmware, conecta y reproduce audio A2DP (auriculares clásicos). |
 | Sin probar | El resto de chips de `devices.txt`, macOS 12 – 25, y dispositivos BLE (el parche de dirección aleatoria solo se nota con BLE). La protección de revalidación (ver abajo) aún no se ha visto actuar: solo se dispara tras muchas horas encendido. El emparejamiento de dispositivos BLE HID nuevos (ratones, teclados) no está cubierto (ver la nota en ForbiddenItlwm). |
-| Beta 1.3.0b1 | Firmware más nuevo para el AX210 (ver [Firmware](#firmware)). Probado en la misma máquina solo unas horas: el firmware carga, los auriculares conectan y AirDrop con un iPad funciona en los dos sentidos (con ForbiddenItlwm). |
+| Problema conocido | Al despertar de la suspensión, el Bluetooth puede dejar de funcionar hasta que se apaga y se vuelve a encender (ver [Bluetooth tras la suspensión](#bluetooth-tras-la-suspensión)). Causa sin establecer. |
 | Sin confirmar | Los mensajes de kernel de los parches (`ibtp`, `btlfx`): el buffer de `dmesg` los había perdido cuando se miró. |
 
 Úsalo bajo tu responsabilidad: es código de kernel sin firmar. Conserva los kexts originales para poder volver atrás.
@@ -25,7 +25,7 @@ Un ID que no esté en la tabla se rechaza en vez de tratarse como Gen2 en silenc
 
 ## Firmware
 
-`fw/` contiene los ficheros que el driver sube al chip. Desde la 1.3.0b1, el `ibt-0041-0041.sfi` del AX210 viene de
+`fw/` contiene los ficheros que el driver sube al chip. Desde la 1.3.0 (estrenado en la 1.3.0b1), el `ibt-0041-0041.sfi` del AX210 viene de
 [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) (`BT_Solar_REL82251_23.50.26393.82251`, compilado el 2026-09-23,
 commit `52745e5d9b2b`). Hasta la 1.2.0 era la versión de octubre de 2023 que traía IntelBluetoothFirmware. El resto de ficheros son
 los que trae IntelBluetoothFirmware (actualizados allí por última vez en febrero de 2024).
@@ -37,7 +37,7 @@ funcionando:
 system_profiler SPBluetoothDataType | grep "Firmware Version"
 ```
 
-En un AX210 muestra `v12619` con el firmware de la 1.3.0b1 y `v13719` con el anterior (el número no es una fecha).
+En un AX210 muestra `v12619` con el firmware de la 1.3.0 y `v13719` con el anterior (el número no es una fecha).
 
 ## Instalación (OpenCore)
 
@@ -46,7 +46,14 @@ En un AX210 muestra `v12619` con el firmware de la 1.3.0b1 y `v13719` con el ant
 2. Copia `IntelBTUnified.kext` a `EFI/OC/Kexts/`.
 3. En `config.plist` → `Kernel → Add`: **quita `IntelBluetoothFirmware`, `IntelBTPatcher` y `BlueToolFixup`** y añade este **después de Lilu**.
    Cargarlos a la vez aplicaría los parches dos veces.
-4. Reinicia y comprueba:
+4. En `NVRAM → Add → 7C436110-AB2A-4BBB-A880-FE41995C9F82` añade `bluetoothExternalDongleFailed` (Data, `00`) y
+   `bluetoothInternalControllerInfo` (Data, `0000000000000000000000000000`), y pon los dos nombres en `NVRAM → Delete` con el mismo
+   GUID (OpenCore solo sobrescribe las variables que están ahí). El
+   [README](https://github.com/acidanthera/BrcmPatchRAM#bluetoolfixupkext) de BlueToolFixup las pide para el Bluetooth de Intel; si
+   usabas BlueToolFixup, seguramente ya las tienes. Este kext no las pone. En macOS 14 y anteriores, `-btlfxnvramcheck` puede
+   sustituirlas (el README de BlueToolFixup dice que es mucho menos eficiente); desde macOS 15 el kext ignora ese boot-arg. La
+   máquina de pruebas tiene las dos; sin ellas no se ha probado.
+5. Reinicia y comprueba:
    - `ioreg -rc IntelBluetoothFirmware | grep fw_name` → `ibt-0041-0041.sfi` en un AX210 (`(already running)` si el chip conservó el
      firmware tras un reinicio sin cortar la alimentación; es normal, pero entonces un firmware nuevo solo se carga tras apagar
      del todo, ver [Firmware](#firmware)).
@@ -64,7 +71,7 @@ En un AX210 muestra `v12619` con el firmware de la 1.3.0b1 y `v13719` con el ant
 | `-ibtbeta` | Permite macOS más nuevo que el máximo declarado (`-ibtcompatbeta`, `-btlfxbeta`). |
 | `-btlfxboardid` | Parchea el board‑id en `BlueTool`/`bluetoothd` (macOS 14+). |
 | `-btlfxallowanyaddr` | Salta el chequeo de «dirección igual a la del módulo interno» (macOS 12.4+). |
-| `-btlfxnvramcheck` | Salta el chequeo de NVRAM del controlador interno (macOS 14 o anterior). |
+| `-btlfxnvramcheck` | Salta el chequeo de NVRAM del controlador interno, en lugar de poner las variables de NVRAM del paso 4 (macOS 14 o anterior; se ignora desde macOS 15). |
 | `-ibtnoevict` | No desaloja las páginas parcheadas antes de un pagein (ver abajo). Solo para diagnóstico: vuelve el bucle de crashes de `bluetoothd`. |
 | `-ibtnorevalidate` | No valida las páginas parcheadas con sus bytes originales (ver abajo). Solo para diagnóstico: deja a `bluetoothd` expuesto a las muertes por «Code Signature Invalid» que se describen abajo. |
 
@@ -84,29 +91,47 @@ IntelBTPatcher (`IOUSBHostDevice::deviceRequest`), y Lilu entra en pánico si do
   (`resolveFailure` en el log de `sharingd`).
 - Antes de actualizar macOS, arranca una vez sin `-btleadv`. Si aun así la actualización falla, desactiva también `BTLEAdvFixup` y
   añade `-ibtubluetooloff` durante la actualización (la guía de ForbiddenItlwm pide lo mismo con `BlueToolFixup`).
-- Usa `BTLEAdvFixup` 0.9.11 (ForbiddenItlwm v0.7.0-beta.2) o 0.9.9 (v0.7.0-beta.1), o la 0.9.8 solo con el boot-arg `keepsyms=1`
-  (la 0.9.8 puede dar panic al arrancar sin él). La 0.9.9 puede dar panic al arrancar si otro plugin de Lilu engancha
-  `_apfs_vnop_verify` (`-btleadvnoapfs` lo evita a costa de su arreglo de APFS); la 0.9.11 lo corrige
-  ([ForbiddenItlwm #121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). Desde la 0.9.8 también hace la protección de
-  revalidación para `bluetoothd` (ver abajo). Su hook corre por fuera del de este kext (carga después en `Kernel → Add`) y le devuelve los
-  bytes originales antes de llamarnos, así que los dos deberían convivir; aún no se han probado juntos (en este Mac: `BTLEAdvFixup` 0.9.4).
+- Usa `BTLEAdvFixup` 0.9.12 (ForbiddenItlwm v0.7.0-beta.3) o 0.9.11 (v0.7.0-beta.2). La 0.9.9 (v0.7.0-beta.1) puede dar panic al
+  arrancar si otro plugin de Lilu engancha `_apfs_vnop_verify` (`-btleadvnoapfs` lo evita a costa de su arreglo de APFS; la 0.9.11 lo
+  corrige, [ForbiddenItlwm #121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)), y la 0.9.8 puede dar panic al arrancar
+  sin el boot-arg `keepsyms=1`. Desde la 0.9.8 también hace la protección de revalidación para `bluetoothd` (ver abajo). Su hook corre
+  por fuera del de este kext (carga después en `Kernel → Add`) y le devuelve los bytes originales antes de llamarnos. Las dos
+  protecciones funcionan juntas en este Mac desde el 2026-12-04 (0.9.11 y luego 0.9.12) sin fallos de validación; ninguna ha tenido
+  que actuar todavía (`Revalidations` 0), porque la máquina se apaga todos los días.
 
-Probado con un Intel AX210 y macOS 26.7.3 (Tahoe): IntelBTUnified 1.2.0 y 1.3.0b1 con ForbiddenItlwm 0.7.0-beta.1 y BTLEAdvFixup 0.9.4
-(boot-args `debug=0x100 keepsyms=1 msgbuf=1048576 -ibtupatchoff -btleadv`). Arranca sin panic y `bluetoothd` sigue en marcha.
+Probado con un Intel AX210 y macOS 26.7.3 (Tahoe), boot-args `debug=0x100 keepsyms=1 msgbuf=1048576 -ibtupatchoff -btleadv`:
+la 1.3.0 y la 1.3.0b1 (el mismo código; la 1.3.0b1 en uso diario desde el 2026-12-03) con ForbiddenItlwm 0.7.0-beta.3 y BTLEAdvFixup
+0.9.12, y antes la 1.3.0b1 con la 0.7.0-beta.2 y la 0.9.11; la 1.2.0 y la 1.3.0b1 con la 0.7.0-beta.1 y la 0.9.4. Arranca sin panic y `bluetoothd` sigue en marcha.
 Los hooks de `BTLEAdvFixup` están activos, `awdl0` está levantada y el planificador de AirDrop de ForbiddenItlwm está encendido.
 Los contadores de este kext se publican (`Evictions` 2 en los primeros minutos) y unos auriculares A2DP conectan. Con la 1.3.0b1,
 AirDrop con un iPad funciona en los dos sentidos (un PDF de 1,2 MB en cada sentido, por AWDL). La 1.1.0 se probó
 igual con ForbiddenItlwm 0.6.0-beta.4 (y su conjunto `-itlawdl…`). Otro usuario informa de que la 1.1.0 le funciona con un AX210
 ([#2](https://github.com/laguillo/IntelBTUnified/pull/2#issuecomment-7117792255)). La estabilidad a largo plazo aún no está
 confirmada: cada kext esquiva a su manera el bucle de crashes de APFS que se describe más abajo (este desaloja páginas antes del
-pagein, `BTLEAdvFixup` engancha `apfs_vnop_verify`), y los dos están activos a la vez. La guía de ForbiddenItlwm solo da soporte a
-`IntelBluetoothFirmware` + `BlueToolFixup` + `BTLEAdvFixup`
-(ver [ForbiddenItlwm #139](https://github.com/retropineaple/ForbiddenItlwm/issues/139)).
+pagein, `BTLEAdvFixup` engancha `apfs_vnop_verify`), y los dos están activos a la vez. Desde la v0.7.0-beta.3, la guía de instalación
+de ForbiddenItlwm dice que este kext (1.1.0 o posterior, con `-ibtupatchoff`, antes de `BTLEAdvFixup`) puede sustituir a
+`IntelBluetoothFirmware` y `BlueToolFixup` ([ForbiddenItlwm #139](https://github.com/retropineaple/ForbiddenItlwm/issues/139)).
 
 Nota sobre el emparejamiento BLE: el `INSTALL.md` de ForbiddenItlwm dice que IntelBTPatcher/IntelBTUnified trae el arreglo para emparejar
 ratones y teclados BLE nuevos en Tahoe. **Este kext no lo tiene** (el IntelBTPatcher 2.5.0 de upstream tampoco). Con `BTLEAdvFixup` +
 `-ibtupatchoff` ese arreglo lo pone `BTLEAdvFixup`; sin `BTLEAdvFixup`, un ratón o teclado BLE nuevo podría no terminar de emparejarse
 en Tahoe ([OpenIntelWireless/IntelBluetoothFirmware#514](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/issues/514)).
+
+### Bluetooth tras la suspensión
+
+En la máquina de pruebas, desde el 2026-12-02, el Bluetooth deja de funcionar a menudo al despertar de la suspensión: `bluetoothd`
+sigue en marcha, pero todos los comandos que envía al controlador fallan (`status=1205` en su log) y los dispositivos no conectan.
+Apagar y encender el Bluetooth (Centro de control) reinicia `bluetoothd` y lo arregla hasta la siguiente suspensión; una app que
+apaga el Bluetooth antes de suspender y lo enciende al despertar, como [Bluesnooze](https://github.com/odlp/bluesnooze), hace lo
+mismo sola. También pasaba con la 1.2.0 y su firmware anterior, así que no es el firmware de la 1.3.0. No pasaba del 2026-11-27 al
+12-01, con la 1.1.0 y ForbiddenItlwm 0.6.0-beta.4. El 12-02 cambiaron varias cosas (ForbiddenItlwm 0.7.0-beta.1, la 1.2.0 de este
+kext, los boot-args, otro kext de audio) y la causa no está establecida; sigue pasando con ForbiddenItlwm 0.7.0-beta.3 (probado el
+2026-12-07). Al despertar, el controlador desaparece del USB y vuelve (`hardware connection lost` en el log del kernel), y
+`bluetoothd`, que sigue en marcha, empieza a fallar justo después. Apagar el Bluetooth en ese estado hace que `bluetoothd` se caiga
+(`SIGBUS` en la guarda de su pila) antes de que launchd lo arranque otra vez; ese informe de fallo es un efecto secundario, no el bucle
+de crashes de APFS que se describe más abajo. ForbiddenItlwm tiene los problemas de Bluetooth al
+despertar entre sus problemas conocidos ([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133),
+[#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)). Si te pasa sin ForbiddenItlwm, abre un issue.
 
 ### Ver los logs del kernel
 
