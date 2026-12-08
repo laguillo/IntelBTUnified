@@ -132,8 +132,9 @@ If you see it without ForbiddenItlwm, please open an issue.
 
 ### Reading the kernel logs
 
-The kext's messages do not show up in `log show`; only in `sudo dmesg`. The default buffer (128 KB) fills up quickly; add the
-boot-arg `msgbuf=1048576`. Look for `ibt`, `ibtp`, `btlfx` and `IntelFirmware`. The `start (IntelBTPatcher=1 BlueToolFixup=1)` line
+The kext's messages do not show up in `log show`; only in `sudo dmesg`. The default buffer (128 KB) fills up quickly (with ForbiddenItlwm,
+in about 10 s); enlarge it with `sudo sysctl kern.msgbuf=1048576`, which lasts until the next boot (on macOS 26.7.3 the boot-arg
+`msgbuf` has no effect). Look for `ibt`, `ibtp`, `btlfx` and `IntelFirmware`. The `start (IntelBTPatcher=1 BlueToolFixup=1)` line
 shows which parts are enabled. You should see `ibtp: routed __ZN15IOUSBHostDevice13deviceRequest…` (unless `-ibtupatchoff`)
 and `btlfx: patched /usr/sbin/bluetoothd: …` lines (unless `-ibtubluetooloff`).
 

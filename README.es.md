@@ -135,8 +135,9 @@ despertar entre sus problemas conocidos ([#133](https://github.com/retropineaple
 
 ### Ver los logs del kernel
 
-Los mensajes del kext no salen en `log show`; solo en `sudo dmesg`. El buffer por defecto (128 KB) se llena enseguida; añade el
-boot-arg `msgbuf=1048576`. Busca `ibt`, `ibtp`, `btlfx` e `IntelFirmware`. La línea `start (IntelBTPatcher=1 BlueToolFixup=1)`
+Los mensajes del kext no salen en `log show`; solo en `sudo dmesg`. El buffer por defecto (128 KB) se llena enseguida (con
+ForbiddenItlwm, en unos 10 s); agrándalo con `sudo sysctl kern.msgbuf=1048576`, que dura hasta el siguiente arranque (en macOS
+26.7.3 el boot-arg `msgbuf` no tiene efecto). Busca `ibt`, `ibtp`, `btlfx` e `IntelFirmware`. La línea `start (IntelBTPatcher=1 BlueToolFixup=1)`
 indica qué partes están activas. Deberías ver `ibtp: routed __ZN15IOUSBHostDevice13deviceRequest…` (salvo con `-ibtupatchoff`)
 y líneas `btlfx: patched /usr/sbin/bluetoothd: …` (salvo con `-ibtubluetooloff`).
 
