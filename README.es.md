@@ -10,8 +10,8 @@
 | | |
 |---|---|
 | Probado | **Intel AX210** (USB `8087:0032`), macOS 26.7 (Tahoe), Core i7‑6700T, OpenCore, Lilu 1.7.3. Carga el firmware, conecta y reproduce audio A2DP (auriculares clásicos). |
-| Sin probar | El resto de chips de `devices.txt`, macOS 12 – 25, y dispositivos BLE (el parche de dirección aleatoria solo se nota con BLE). La protección de revalidación (ver abajo) aún no se ha visto actuar: solo se dispara tras muchas horas encendido. El emparejamiento de dispositivos BLE HID nuevos (ratones, teclados) no está cubierto (ver la nota en ForbiddenItlwm). |
-| Problema conocido | Al despertar de la suspensión, el Bluetooth puede dejar de funcionar hasta que se apaga y se vuelve a encender (ver [Bluetooth tras la suspensión](#bluetooth-tras-la-suspensión)). Causa sin establecer. |
+| Sin probar | El resto de chips de `devices.txt`, macOS 12 – 25, y dispositivos BLE (el parche de dirección aleatoria solo se nota con BLE). La protección de revalidación (ver abajo) aún no se ha visto actuar: solo se dispara tras muchas horas encendido. El emparejamiento de dispositivos BLE HID nuevos (ratones, teclados) no está cubierto (ver la nota en ForbiddenItlwm). `-btlfxa2dpcheck` (AirPods) está sin probar: se buscan probadores. |
+| Problema conocido | Al despertar de la suspensión, el Bluetooth puede dejar de funcionar hasta que se apaga y se vuelve a encender; una app que lo apaga durante la suspensión, como Bluesnooze, lo evita (ver [Bluetooth tras la suspensión](#bluetooth-tras-la-suspensión)). Causa sin establecer. |
 | Sin confirmar | Los mensajes de kernel de los parches (`ibtp`, `btlfx`): el buffer de `dmesg` los había perdido cuando se miró. |
 
 Úsalo bajo tu responsabilidad: es código de kernel sin firmar. Conserva los kexts originales para poder volver atrás.
@@ -92,17 +92,21 @@ IntelBTPatcher (`IOUSBHostDevice::deviceRequest`), y Lilu entra en pánico si do
   (`resolveFailure` en el log de `sharingd`).
 - Antes de actualizar macOS, arranca una vez sin `-btleadv`. Si aun así la actualización falla, desactiva también `BTLEAdvFixup` y
   añade `-ibtubluetooloff` durante la actualización (la guía de ForbiddenItlwm pide lo mismo con `BlueToolFixup`).
-- Usa `BTLEAdvFixup` 0.9.12 (ForbiddenItlwm v0.7.0-beta.3) o 0.9.11 (v0.7.0-beta.2). La 0.9.9 (v0.7.0-beta.1) puede dar panic al
+- Usa `BTLEAdvFixup` 0.9.13 (ForbiddenItlwm v0.7.0-beta.4), 0.9.12 (v0.7.0-beta.3) o 0.9.11 (v0.7.0-beta.2). Desde la 0.9.13, apagar
+  y encender el Bluetooth ya no hace que `bluetoothd` se reinicie solo
+  ([ForbiddenItlwm #153](https://github.com/retropineaple/ForbiddenItlwm/issues/153)). La 0.9.9 (v0.7.0-beta.1) puede dar panic al
   arrancar si otro plugin de Lilu engancha `_apfs_vnop_verify` (`-btleadvnoapfs` lo evita a costa de su arreglo de APFS; la 0.9.11 lo
   corrige, [ForbiddenItlwm #121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)), y la 0.9.8 puede dar panic al arrancar
   sin el boot-arg `keepsyms=1`. Desde la 0.9.8 también hace la protección de revalidación para `bluetoothd` (ver abajo). Su hook corre
   por fuera del de este kext (carga después en `Kernel → Add`) y le devuelve los bytes originales antes de llamarnos. Las dos
-  protecciones funcionan juntas en este Mac desde el 2026-12-04 (0.9.11 y luego 0.9.12) sin fallos de validación; ninguna ha tenido
+  protecciones funcionan juntas en este Mac desde el 2026-12-04 (0.9.11, 0.9.12 y luego 0.9.13) sin fallos de validación; ninguna ha tenido
   que actuar todavía (`Revalidations` 0), porque la máquina se apaga todos los días.
 
 Probado con un Intel AX210 y macOS 26.7.3 (Tahoe), boot-args `debug=0x100 keepsyms=1 msgbuf=1048576 -ibtupatchoff -btleadv`:
-la 1.3.0 y la 1.3.0b1 (el mismo código; la 1.3.0b1 en uso diario desde el 2026-12-03) con ForbiddenItlwm 0.7.0-beta.3 y BTLEAdvFixup
-0.9.12, y antes la 1.3.0b1 con la 0.7.0-beta.2 y la 0.9.11; la 1.2.0 y la 1.3.0b1 con la 0.7.0-beta.1 y la 0.9.4. Arranca sin panic y `bluetoothd` sigue en marcha.
+la 1.3.1 desde el 2026-12-14 con ForbiddenItlwm 0.7.0-beta.4 y BTLEAdvFixup 0.9.13, sin sus dos flags nuevos (sin probar aquí:
+`-btlfxa2dpcheck` necesita auriculares Apple, y el patrón de `-btlfxallowanyaddr` no está en el `bluetoothd` de 26.7.3). Antes: la
+1.3.0 con esa misma pareja y con la 0.7.0-beta.3 y la 0.9.12; la 1.3.0b1 (el mismo código que la 1.3.0, en uso diario desde el
+2026-12-03) con la 0.7.0-beta.2 y la 0.9.11; la 1.2.0 y la 1.3.0b1 con la 0.7.0-beta.1 y la 0.9.4. Arranca sin panic y `bluetoothd` sigue en marcha.
 Los hooks de `BTLEAdvFixup` están activos, `awdl0` está levantada y el planificador de AirDrop de ForbiddenItlwm está encendido.
 Los contadores de este kext se publican (`Evictions` 2 en los primeros minutos) y unos auriculares A2DP conectan. Con la 1.3.0b1,
 AirDrop con un iPad funciona en los dos sentidos (un PDF de 1,2 MB en cada sentido, por AWDL). La 1.1.0 se probó
@@ -121,18 +125,27 @@ en Tahoe ([OpenIntelWireless/IntelBluetoothFirmware#514](https://github.com/Open
 ### Bluetooth tras la suspensión
 
 En la máquina de pruebas, desde el 2026-12-02, el Bluetooth deja de funcionar a menudo al despertar de la suspensión: `bluetoothd`
-sigue en marcha, pero todos los comandos que envía al controlador fallan (`status=1205` en su log) y los dispositivos no conectan.
-Apagar y encender el Bluetooth (Centro de control) reinicia `bluetoothd` y lo arregla hasta la siguiente suspensión; una app que
-apaga el Bluetooth antes de suspender y lo enciende al despertar, como [Bluesnooze](https://github.com/odlp/bluesnooze), hace lo
-mismo sola. También pasaba con la 1.2.0 y su firmware anterior, así que no es el firmware de la 1.3.0. No pasaba del 2026-11-27 al
-12-01, con la 1.1.0 y ForbiddenItlwm 0.6.0-beta.4. El 12-02 cambiaron varias cosas (ForbiddenItlwm 0.7.0-beta.1, la 1.2.0 de este
-kext, los boot-args, otro kext de audio) y la causa no está establecida; sigue pasando con ForbiddenItlwm 0.7.0-beta.3 (probado el
-2026-12-07). Al despertar, el controlador desaparece del USB y vuelve (`hardware connection lost` en el log del kernel), y
-`bluetoothd`, que sigue en marcha, empieza a fallar justo después. Apagar el Bluetooth en ese estado hace que `bluetoothd` se caiga
-(`SIGBUS` en la guarda de su pila) antes de que launchd lo arranque otra vez; ese informe de fallo es un efecto secundario, no el bucle
-de crashes de APFS que se describe más abajo. ForbiddenItlwm tiene los problemas de Bluetooth al
-despertar entre sus problemas conocidos ([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133),
-[#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)). Si te pasa sin ForbiddenItlwm, abre un issue.
+sigue en marcha, pero todos los comandos que envía al controlador fallan (`status=1205` en su log), y los dispositivos no conectan o
+salen como conectados pero no suenan. Sigue pasando con ForbiddenItlwm 0.7.0-beta.4 y `BTLEAdvFixup` 0.9.13 (2026-12-14: uno de dos
+despertares).
+
+- Al despertar, el controlador desaparece del USB y vuelve (`hardware connection lost` en el log del kernel), y el driver de este
+  kext le vuelve a cargar el firmware en unos 1,3 s. Esa parte se vio igual en un despertar bueno y en uno malo. La diferencia está
+  dentro de `bluetoothd`: en uno malo no vuelve a conectarse al transporte USB y sigue enviando comandos al dispositivo que
+  desapareció. Otro usuario con un AX210 informa del mismo patrón
+  ([ForbiddenItlwm #138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)).
+- **Arreglo:** apaga y enciende el Bluetooth (Centro de control). Al apagarlo, el `bluetoothd` atascado se cae (`SIGBUS` en la
+  guarda de su pila) y launchd arranca uno nuevo, que funciona hasta la siguiente suspensión. Ese informe de fallo es un efecto
+  secundario, no el bucle de crashes de APFS que se describe más abajo.
+- **Para evitarlo:** una app que apaga el Bluetooth antes de suspender y lo enciende al despertar, como
+  [Bluesnooze](https://github.com/odlp/bluesnooze). Con el Bluetooth apagado durante la suspensión, `bluetoothd` monta el transporte
+  USB de nuevo al despertar. Con `BTLEAdvFixup` 0.9.13, dos despertares seguidos salieron limpios (sin reinicio de `bluetoothd`, sin
+  errores, los auriculares de vuelta 5–7 s después de despertar); de momento son solo dos. Con versiones anteriores de `BTLEAdvFixup`
+  también funcionaba, mediante un reinicio de `bluetoothd` (reason 654) cada vez que se encendía el Bluetooth.
+- También pasaba con la 1.2.0 y su firmware anterior, así que no es el firmware de la 1.3.0, y no pasaba del 2026-11-27 al 12-01,
+  con la 1.1.0 y ForbiddenItlwm 0.6.0-beta.4. La causa no está establecida. ForbiddenItlwm tiene los problemas de Bluetooth al
+  despertar entre sus problemas conocidos ([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133),
+  [#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)). Si te pasa sin ForbiddenItlwm, abre un issue.
 
 ### AirPods: conectan pero sin sonido (se buscan probadores)
 

@@ -10,8 +10,8 @@
 | | |
 |---|---|
 | Tested | **Intel AX210** (USB `8087:0032`), macOS 26.7 (Tahoe), Core i7‑6700T, OpenCore, Lilu 1.7.3. Loads the firmware, connects and plays A2DP audio (classic Bluetooth headphones). |
-| Untested | The other chips in `devices.txt`, macOS 12 – 25, and BLE devices (the random-address patch only matters for BLE). The revalidation protection (see below) has not been seen acting yet: it only triggers after many hours of uptime. Pairing of new BLE HID devices (mice, keyboards) is not covered (see the note under ForbiddenItlwm). |
-| Known issue | After a wake from sleep, Bluetooth can stop working until it is turned off and on again (see [Bluetooth after sleep](#bluetooth-after-sleep)). Cause not established. |
+| Untested | The other chips in `devices.txt`, macOS 12 – 25, and BLE devices (the random-address patch only matters for BLE). The revalidation protection (see below) has not been seen acting yet: it only triggers after many hours of uptime. Pairing of new BLE HID devices (mice, keyboards) is not covered (see the note under ForbiddenItlwm). `-btlfxa2dpcheck` (AirPods) is untested: testers wanted. |
+| Known issue | After a wake from sleep, Bluetooth can stop working until it is turned off and on again; an app that turns it off during sleep, such as Bluesnooze, avoids it (see [Bluetooth after sleep](#bluetooth-after-sleep)). Cause not established. |
 | Unconfirmed | The kernel log lines from the patches (`ibtp`, `btlfx`): the `dmesg` buffer had already lost them when it was checked. |
 
 Use at your own risk: this is unsigned kernel code. Keep the original kexts around so you can roll back.
@@ -90,17 +90,21 @@ part (`IOUSBHostDevice::deviceRequest`), and Lilu panics if two plugins hook the
   On this Mac, with only Ethernet connected, the iPad showed up but every send failed (`resolveFailure` in `sharingd`'s log).
 - Before updating macOS, boot once without `-btleadv`. If the update still fails, also disable `BTLEAdvFixup` and add
   `-ibtubluetooloff` for the update (ForbiddenItlwm's guide asks the same of `BlueToolFixup`).
-- Use `BTLEAdvFixup` 0.9.12 (ForbiddenItlwm v0.7.0-beta.3) or 0.9.11 (v0.7.0-beta.2). 0.9.9 (v0.7.0-beta.1) can panic at boot when
+- Use `BTLEAdvFixup` 0.9.13 (ForbiddenItlwm v0.7.0-beta.4), 0.9.12 (v0.7.0-beta.3) or 0.9.11 (v0.7.0-beta.2). From 0.9.13, turning
+  Bluetooth off and on no longer makes `bluetoothd` restart itself
+  ([ForbiddenItlwm #153](https://github.com/retropineaple/ForbiddenItlwm/issues/153)). 0.9.9 (v0.7.0-beta.1) can panic at boot when
   another Lilu plugin hooks `_apfs_vnop_verify` (`-btleadvnoapfs` avoids it at the cost of its APFS fix; 0.9.11 fixes it,
   [ForbiddenItlwm #121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)), and 0.9.8 can panic at boot without the
   boot-arg `keepsyms=1`. From 0.9.8 it also has the revalidation protection for `bluetoothd` (see below). Its hook wraps this kext's
   (it loads later in `Kernel → Add`) and hands the original bytes back before calling ours. The two protections have run together on
-  this Mac since 2026-12-04 (0.9.11, then 0.9.12) with no validation failures; neither has had to act yet (`Revalidations` 0),
+  this Mac since 2026-12-04 (0.9.11, 0.9.12, then 0.9.13) with no validation failures; neither has had to act yet (`Revalidations` 0),
   because the machine is shut down every day.
 
 Tested on an Intel AX210 with macOS 26.7.3 (Tahoe), boot-args `debug=0x100 keepsyms=1 msgbuf=1048576 -ibtupatchoff -btleadv`:
-1.3.0 and 1.3.0b1 (the same code; 1.3.0b1 in daily use since 2026-12-03) with ForbiddenItlwm 0.7.0-beta.3 and BTLEAdvFixup 0.9.12,
-and before that 1.3.0b1 with 0.7.0-beta.2 and 0.9.11; 1.2.0 and 1.3.0b1 with 0.7.0-beta.1 and 0.9.4. It boots without a panic and `bluetoothd` stays up.
+1.3.1 since 2026-12-14 with ForbiddenItlwm 0.7.0-beta.4 and BTLEAdvFixup 0.9.13, without its two new flags (untested here:
+`-btlfxa2dpcheck` needs Apple headphones, and the pattern of `-btlfxallowanyaddr` does not occur in 26.7.3's `bluetoothd`). Before
+that: 1.3.0 with the same pair and with 0.7.0-beta.3 and 0.9.12; 1.3.0b1 (the same code as 1.3.0, in daily use from 2026-12-03) with
+0.7.0-beta.2 and 0.9.11; 1.2.0 and 1.3.0b1 with 0.7.0-beta.1 and 0.9.4. It boots without a panic and `bluetoothd` stays up.
 `BTLEAdvFixup`'s hooks are active, `awdl0` is up and ForbiddenItlwm's AirDrop scheduler is on. This kext's counters are published
 (`Evictions` 2 within the first minutes) and an A2DP headset connects. With 1.3.0b1, AirDrop with an iPad works both ways (a 1.2 MB
 PDF each way, over AWDL). 1.1.0 was tested the same way with ForbiddenItlwm 0.6.0-beta.4
@@ -119,17 +123,24 @@ keyboards on Tahoe. **This kext does not have it** (neither does upstream's Inte
 ### Bluetooth after sleep
 
 On the test machine, since 2026-12-02, Bluetooth often stops working after a wake from sleep: `bluetoothd` keeps running, but every
-command it sends to the controller fails (`status=1205` in its log) and devices do not connect. Turning Bluetooth off and on again
-(Control Center) restarts `bluetoothd` and fixes it until the next sleep; an app that turns Bluetooth off before sleep and on after
-wake, such as [Bluesnooze](https://github.com/odlp/bluesnooze), does the same by itself. It also happened with 1.2.0 and its older
-firmware, so it is not the 1.3.0 firmware. It did not happen from 2026-11-27 to 12-01, with 1.1.0 and ForbiddenItlwm 0.6.0-beta.4.
-Several things changed on 12-02 (ForbiddenItlwm 0.7.0-beta.1, this kext's 1.2.0, the boot-args, another audio kext), and the cause
-is not established; it still happens with ForbiddenItlwm 0.7.0-beta.3 (tested 2026-12-07). At wake the controller drops off USB and
-comes back (`hardware connection lost` in the kernel log), and `bluetoothd`, which keeps running, starts failing right after.
-Turning Bluetooth off in that state makes `bluetoothd` crash (`SIGBUS` on its stack guard) before launchd starts it again; that crash
-report is a side effect, not the APFS crash loop described below. ForbiddenItlwm lists Bluetooth trouble after a wake among its known issues
-([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133), [#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)).
-If you see it without ForbiddenItlwm, please open an issue.
+command it sends to the controller fails (`status=1205` in its log), and devices do not connect or show as connected but play nothing.
+It still happens with ForbiddenItlwm 0.7.0-beta.4 and `BTLEAdvFixup` 0.9.13 (2026-12-14: one of two wakes).
+
+- At wake the controller drops off USB and comes back (`hardware connection lost` in the kernel log), and this kext's driver loads
+  its firmware again in about 1.3 s. That part looked the same on a good and a bad wake. The difference is inside `bluetoothd`: on a
+  bad wake it does not reattach to the USB transport and keeps sending commands to the device that went away. Another AX210 user
+  reports the same pattern ([ForbiddenItlwm #138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)).
+- **Fix:** turn Bluetooth off and on again (Control Center). Turning it off makes the stuck `bluetoothd` crash (`SIGBUS` on its stack
+  guard) and launchd starts a new one, which works until the next sleep. That crash report is a side effect, not the APFS crash loop
+  described below.
+- **Workaround:** an app that turns Bluetooth off before sleep and on after wake, such as [Bluesnooze](https://github.com/odlp/bluesnooze).
+  With Bluetooth off during sleep, `bluetoothd` sets up the USB transport afresh at wake. With `BTLEAdvFixup` 0.9.13 two wakes in a row
+  were clean (no `bluetoothd` restart, no errors, the headset back 5–7 s after the wake); only two wakes so far. With older
+  `BTLEAdvFixup` it also worked, through a `bluetoothd` restart (reason 654) each time Bluetooth was turned on.
+- It also happened with 1.2.0 and its older firmware, so it is not the 1.3.0 firmware, and it did not happen from 2026-11-27 to
+  12-01, with 1.1.0 and ForbiddenItlwm 0.6.0-beta.4. The cause is not established. ForbiddenItlwm lists Bluetooth trouble after a
+  wake among its known issues ([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133),
+  [#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)). If you see it without ForbiddenItlwm, please open an issue.
 
 ### AirPods: connected but no sound (testers wanted)
 
