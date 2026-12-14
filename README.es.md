@@ -72,6 +72,7 @@ En un AX210 muestra `v12619` con el firmware de la 1.3.0 y `v13719` con el anter
 | `-btlfxboardid` | Parchea el board‑id en `BlueTool`/`bluetoothd` (macOS 14+). |
 | `-btlfxallowanyaddr` | Salta el chequeo de «dirección igual a la del módulo interno» (macOS 12.4+). |
 | `-btlfxnvramcheck` | Salta el chequeo de NVRAM del controlador interno, en lugar de poner las variables de NVRAM del paso 4 (macOS 14 o anterior; se ignora desde macOS 15). |
+| `-btlfxa2dpcheck` | Desde 1.3.1, desactivado por defecto. Parchea `bluetoothd` para que los auriculares Apple (AirPods, Beats…) que conectan sin sonido puedan iniciar A2DP ([#462](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/issues/462)). Experimental, ver abajo. |
 | `-ibtnoevict` | No desaloja las páginas parcheadas antes de un pagein (ver abajo). Solo para diagnóstico: vuelve el bucle de crashes de `bluetoothd`. |
 | `-ibtnorevalidate` | No valida las páginas parcheadas con sus bytes originales (ver abajo). Solo para diagnóstico: deja a `bluetoothd` expuesto a las muertes por «Code Signature Invalid» que se describen abajo. |
 
@@ -132,6 +133,31 @@ kext, los boot-args, otro kext de audio) y la causa no está establecida; sigue 
 de crashes de APFS que se describe más abajo. ForbiddenItlwm tiene los problemas de Bluetooth al
 despertar entre sus problemas conocidos ([#133](https://github.com/retropineaple/ForbiddenItlwm/issues/133),
 [#138](https://github.com/retropineaple/ForbiddenItlwm/issues/138)). Si te pasa sin ForbiddenItlwm, abre un issue.
+
+### AirPods: conectan pero sin sonido (se buscan probadores)
+
+Los auriculares Apple con chips W1/H1/H2 (AirPods, AirPods Pro, Beats…) pueden conectarse a un controlador de terceros pero no reproducen
+sonido: los controladores Intel no pasan el chequeo `HCI_Read_Clock` de Apple, así que `bluetoothd` aborta el arranque de A2DP en su
+ruta de reconexión Fast-Connect
+([IntelBluetoothFirmware#462](https://github.com/OpenIntelWireless/IntelBluetoothFirmware/issues/462)). Con `-btlfxa2dpcheck`, el kext
+parchea ese chequeo en `bluetoothd` para que siga la ruta de éxito. Viene del BlueToolFixup original
+([commit 9fa6e54d85](https://github.com/acidanthera/BrcmPatchRAM/commit/9fa6e54d85), que aún no está en ninguna versión de BrcmPatchRAM)
+y tiene el mismo nombre, así que una configuración escrita para el original sigue valiendo. Hay dos patrones: macOS 14 y posteriores, y
+macOS 12/13.
+
+**No está probado en hardware aquí**: la máquina de pruebas solo tiene unos auriculares que no están afectados. Para probarlo, añade
+`-btlfxa2dpcheck` a los boot-args, reinicia y vuelve a conectar los auriculares. Para comprobar que se aplicó, ejecuta
+`sudo dmesg | grep -i a2dp` (ver [Ver los logs del kernel](#ver-los-logs-del-kernel)): debería salir una línea que dice que el
+workaround está activado y otra como `btlfx: patched /usr/sbin/bluetoothd: fast-connect A2DP gate (macOS 14+)` (o `(macOS 12/13)`). Si
+el patrón no coincide con tu versión de macOS, la línea «patched» no aparece.
+
+Con el fork BlueToolFixup-FixA2DP, en una máquina `-btlfxallowanyaddr` dejó inutilizable el hotspot del iPhone, y `-btlfxa2dpcheck` por
+sí solo mantuvo los AirPods funcionando y el hotspot conectó
+([ForbiddenItlwm#158](https://github.com/retropineaple/ForbiddenItlwm/issues/158)). Prueba `-btlfxa2dpcheck` sin `-btlfxallowanyaddr`, a
+menos que necesites de verdad este último.
+
+Para informar del resultado, abre un issue en <https://github.com/laguillo/IntelBTUnified/issues> con la versión y build de macOS
+(`sw_vers`), el modelo de auriculares, si aparece la línea de `dmesg` y si hay sonido.
 
 ### Ver los logs del kernel
 
