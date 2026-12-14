@@ -231,9 +231,65 @@ static const uint8_t kSkipInternalControllerNVRAMCheckPatched13_3[] = {
     0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90
 };
 
+// Opt-in (-btlfxa2dpcheck): los auriculares Apple con W1/H1/H2 (AirPods, Beats) conectan pero no dan
+// sonido porque un controlador Intel falla el HCI_Read_Clock y bluetoothd aborta el A2DP en la
+// reconexion Fast-Connect (OpenIntelWireless/IntelBluetoothFirmware#462). Se fuerza la rama de exito.
+// Portado de acidanthera/BrcmPatchRAM 9fa6e54d85 (PR #38). La mascara tambien en el reemplazo, para
+// conservar el desplazamiento rip-relativo del lea.
+// macOS 14+: "test r14d, r14d; je" -> "xor r14d, r14d; jmp"
+static const uint8_t kFastConnectA2DPGateOriginal14_0[] =
+{
+    0x45, 0x85, 0xF6,
+    0x74, 0x25,
+    0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x8B, 0x18
+};
+
+static const uint8_t kFastConnectA2DPGatePatched14_0[] =
+{
+    0x45, 0x31, 0xF6,
+    0xEB, 0x25,
+    0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x8B, 0x18
+};
+
+static const uint8_t kFastConnectA2DPGateMask14_0[] =
+{
+    0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF
+};
+
+// macOS 12/13: "test ebx, ebx; je" -> "xor ebx, ebx; jmp"
+static const uint8_t kFastConnectA2DPGateOriginal12_0[] =
+{
+    0x85, 0xDB,
+    0x74, 0x25,
+    0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x8B, 0x18
+};
+
+static const uint8_t kFastConnectA2DPGatePatched12_0[] =
+{
+    0x31, 0xDB,
+    0xEB, 0x25,
+    0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x8B, 0x18
+};
+
+static const uint8_t kFastConnectA2DPGateMask12_0[] =
+{
+    0xFF, 0xFF,
+    0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00,
+    0xFF, 0xFF, 0xFF
+};
+
 static bool shouldPatchBoardId = false;
 static bool shouldPatchAddress = false;
 static bool shouldPatchNvramCheck = false;
+static bool shouldPatchA2DPCheck = false;
 
 static constexpr size_t kBoardIdSize = sizeof("Mac-F60DEB81FF30ACF6");
 static constexpr size_t kBoardIdSizeLegacy = sizeof("Mac-F22586C8");
@@ -259,6 +315,8 @@ enum PatchId : uint32_t {
     PatchNvram       = 1u << 6,
     PatchBtdBid      = 1u << 7,
     PatchAddress     = 1u << 8,
+    PatchA2DP14      = 1u << 9,
+    PatchA2DP12      = 1u << 10,
 };
 static uint32_t appliedPatches = 0;
 
@@ -471,6 +529,12 @@ static bool applyPatches(bool blueTool, const void *data, const char *path) {
         // Sin ella se escribia "call +0" y el call real se perdia (rompia bluetoothd desde la 1.0.0).
         if (shouldPatchAddress)
             patched |= searchAndPatchWithMask(PatchAddress, "same-address check", data, PAGE_SIZE, path, kSkipAddressCheckOriginal, sizeof(kSkipAddressCheckOriginal), kSkipAddressCheckMask, sizeof(kSkipAddressCheckMask), kSkipAddressCheckPatched, sizeof(kSkipAddressCheckPatched), kSkipAddressCheckMask, sizeof(kSkipAddressCheckMask));
+        if (shouldPatchA2DPCheck) {
+            if (getKernelVersion() >= KernelVersion::Sonoma)
+                patched |= searchAndPatchWithMask(PatchA2DP14, "fast-connect A2DP gate (macOS 14+)", data, PAGE_SIZE, path, kFastConnectA2DPGateOriginal14_0, sizeof(kFastConnectA2DPGateOriginal14_0), kFastConnectA2DPGateMask14_0, sizeof(kFastConnectA2DPGateMask14_0), kFastConnectA2DPGatePatched14_0, sizeof(kFastConnectA2DPGatePatched14_0), kFastConnectA2DPGateMask14_0, sizeof(kFastConnectA2DPGateMask14_0));
+            else
+                patched |= searchAndPatchWithMask(PatchA2DP12, "fast-connect A2DP gate (macOS 12/13)", data, PAGE_SIZE, path, kFastConnectA2DPGateOriginal12_0, sizeof(kFastConnectA2DPGateOriginal12_0), kFastConnectA2DPGateMask12_0, sizeof(kFastConnectA2DPGateMask12_0), kFastConnectA2DPGatePatched12_0, sizeof(kFastConnectA2DPGatePatched12_0), kFastConnectA2DPGateMask12_0, sizeof(kFastConnectA2DPGateMask12_0));
+        }
     }
     return patched;
 }
@@ -557,6 +621,9 @@ static void processPatcher(KernelPatcher &patcher) {
         shouldPatchAddress = checkKernelArgument("-btlfxallowanyaddr");
     if (getKernelVersion() <= KernelVersion::Sonoma)
         shouldPatchNvramCheck = checkKernelArgument("-btlfxnvramcheck");
+    shouldPatchA2DPCheck = checkKernelArgument("-btlfxa2dpcheck");
+    if (shouldPatchA2DPCheck)
+        SYSLOG(MODULE_BTLFX, "-btlfxa2dpcheck: Fast-Connect A2DP workaround enabled (bluetoothd Read Clock gate)");
 
     // Antes que cs_validate_page: si esto falla no se registra ninguna pagina y todo sigue como antes.
     evictEnabled = !checkKernelArgument("-ibtnoevict");
