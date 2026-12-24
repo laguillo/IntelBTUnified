@@ -6,7 +6,7 @@
 #   make dist      genera dist/IntelBTUnified-<version>-{AX210,full}.zip (para subir a GitHub Releases)
 
 NAME       := IntelBTUnified
-VERSION    := 1.3.1
+VERSION    := 1.3.2
 BUNDLE_ID  := local.$(NAME)
 FW         ?= *
 # Firmwares del zip AX210: el AX210 usa ibt-0041-0041; el AX211, ibt-0040-0041 o ibt-1040-0041 (issue #4).
@@ -100,7 +100,7 @@ $(KEXT): $(BUILD)/$(NAME) $(BUILD)/Info.plist
 	cp $(BUILD)/Info.plist $@/Contents/Info.plist
 	@echo "OK: $@"
 
-# Dos paquetes: solo AX210/AX211 (FW_AX210, ~1.7 MB) y todos los firmwares (~11 MB).
+# Dos paquetes: solo AX210/AX211 (FW_AX210, ~1.6 MB) y todos los firmwares (~11 MB).
 dist:
 	rm -rf dist && mkdir -p dist
 	$(MAKE) clean && $(MAKE) FW="$(FW_AX210)"

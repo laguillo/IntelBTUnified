@@ -42,7 +42,7 @@ En un AX210 muestra `v12619` con el firmware de la 1.3.0 y `v13719` con el anter
 ## Instalación (OpenCore)
 
 1. Descarga el zip de [Releases](../../releases) (o compílalo, ver abajo): `…-AX210.zip` lleva solo el firmware del AX210/AX211
-   (≈1,7 MB); `…-full.zip` lleva todos los firmwares (≈11 MB). **AX211 con la 1.3.1 o anterior: usa el zip full.** El zip AX210 de
+   (≈1,6 MB); `…-full.zip` lleva todos los firmwares (≈11 MB). **AX211 con la 1.3.1 o anterior: usa el zip full.** El zip AX210 de
    esas versiones solo trae el `ibt-0041-0041` del AX210, no los `ibt-0040-0041` / `ibt-1040-0041` que pide un AX211.
 2. Copia `IntelBTUnified.kext` a `EFI/OC/Kexts/`.
 3. En `config.plist` → `Kernel → Add`: **quita `IntelBluetoothFirmware`, `IntelBTPatcher` y `BlueToolFixup`** y añade este **después de Lilu**.
