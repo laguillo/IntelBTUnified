@@ -3,13 +3,13 @@
 #   make           compila build/IntelBTUnified.kext (todos los firmwares)
 #   make FW="ibt-0041-*"  incluye solo los firmwares que coincidan (aqui solo el AX210: ~0.6 MB en vez de ~11 MB)
 #   make DEBUG=1   build de depuracion (DBGLOG activo)
-#   make dist      genera dist/IntelBTUnified-<version>-{AX210,full}.zip (para subir a GitHub Releases)
+#   make dist      genera dist/IntelBTUnified-<version>-{AX210-AX211,full}.zip (para subir a GitHub Releases)
 
 NAME       := IntelBTUnified
 VERSION    := 1.3.2
 BUNDLE_ID  := local.$(NAME)
 FW         ?= *
-# Firmwares del zip AX210: el AX210 usa ibt-0041-0041; el AX211, ibt-0040-0041 o ibt-1040-0041 (issue #4).
+# Firmwares del zip AX210-AX211: el AX210 usa ibt-0041-0041; el AX211, ibt-0040-0041 o ibt-1040-0041 (issue #4).
 FW_AX210   := ibt-0041-* ibt-0040-0041.* ibt-1040-0041.*
 
 MKSDK_REF  := 3f750085caa17ec3a7880f11c11bf4f48cd6a164
@@ -104,7 +104,7 @@ $(KEXT): $(BUILD)/$(NAME) $(BUILD)/Info.plist
 dist:
 	rm -rf dist && mkdir -p dist
 	$(MAKE) clean && $(MAKE) FW="$(FW_AX210)"
-	cd $(BUILD) && zip -qry ../dist/$(NAME)-$(VERSION)-AX210.zip $(NAME).kext
+	cd $(BUILD) && zip -qry ../dist/$(NAME)-$(VERSION)-AX210-AX211.zip $(NAME).kext
 	$(MAKE) clean && $(MAKE)
 	cd $(BUILD) && zip -qry ../dist/$(NAME)-$(VERSION)-full.zip $(NAME).kext
 	$(MAKE) clean
