@@ -18,7 +18,7 @@ make DEBUG=1                       # enables DBGLOG
 ```
 
 - Always `make clean` when changing `FW`: `build/FwBinary.cpp` does not depend on that variable.
-- Output is `build/IntelBTUnified.kext`; `make dist` zips the AX210-only and full variants into `dist/`. `build/`, `deps/` and `dist/` are git-ignored. The kext is unsigned.
+- Output is `build/IntelBTUnified.kext`; `make dist` zips the AX210/AX211 (`FW_AX210` in the Makefile) and full variants into `dist/`, deleting what `dist/` held. `build/`, `deps/` and `dist/` are git-ignored. The kext is unsigned.
 - There are no tests or linters. Verification so far is static: compile, then diff `nm -u` against the kernel (`nm -gj /System/Library/Kernels/kernel`) and Lilu's exports to confirm every undefined symbol resolves.
 - The build does not use Xcode, so `Info.plist` and the `kmod_info` stub are generated (`scripts/gen_plist.py`, `scripts/kmod_info.c.in`). The kernel entry points `_start`/`_stop` come from MacKernelSDK's `libkmodc++`/`libkmod`; do not define your own (the upstream `zutil.c` did, which breaks static constructors/OSMetaClass registration).
 

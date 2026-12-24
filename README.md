@@ -41,7 +41,8 @@ On an AX210 it shows `v12619` with 1.3.0's firmware and `v13719` with the previo
 ## Installation (OpenCore)
 
 1. Download the zip from [Releases](../../releases) (or build it, see below): `…-AX210.zip` contains only the AX210/AX211 firmware
-   (≈0.6 MB); `…-full.zip` contains every firmware (≈11 MB).
+   (≈1.7 MB); `…-full.zip` contains every firmware (≈11 MB). **AX211 with 1.3.1 or older: use the full zip.** The AX210 zip of those
+   releases only has the AX210's `ibt-0041-0041`, not the `ibt-0040-0041` / `ibt-1040-0041` files an AX211 asks for.
 2. Copy `IntelBTUnified.kext` to `EFI/OC/Kexts/`.
 3. In `config.plist` → `Kernel → Add`: **remove `IntelBluetoothFirmware`, `IntelBTPatcher` and `BlueToolFixup`** and add this one **after Lilu**.
    Loading them together would apply the patches twice.
@@ -189,7 +190,8 @@ You only need the **Command Line Tools** (no Xcode), `git`, `python3` and `make`
 
 ```sh
 make deps                          # clone MacKernelSDK and Lilu (commits pinned in the Makefile) into deps/
-make FW="ibt-0041-*"               # AX210/AX211 firmware only → build/IntelBTUnified.kext
+make FW="ibt-0041-*"               # AX210 firmware only → build/IntelBTUnified.kext
+make FW="ibt-0040-0041.* ibt-1040-0041.*"   # AX211 firmware only
 make clean; make                   # every firmware
 make DEBUG=1                       # with DBGLOG
 make dist                          # builds dist/IntelBTUnified-<version>-{AX210,full}.zip
