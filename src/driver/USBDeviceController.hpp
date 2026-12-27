@@ -22,6 +22,7 @@
 typedef struct {
     int status;
     uint32_t dataLen;
+    bool completed;
 } InterruptResp;
 
 class USBDeviceController : public OSObject {
@@ -62,6 +63,8 @@ private:
     
     IOLock *_hciLock;
     IOBufferMemoryDescriptor* mReadBuffer;
+    InterruptResp mInterruptResp;
+    uint32_t mInterruptSeq;
 };
 
 #endif /* USBDeviceController_hpp */

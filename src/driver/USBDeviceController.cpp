@@ -36,6 +36,8 @@ init(IOService *client, IOUSBHostDevice *dev)
     mReadBuffer->prepare(kIODirectionIn);
     m_pDevice = dev;
     m_pClient = client;
+    mInterruptSeq = 0;
+    memset(&mInterruptResp, 0, sizeof(mInterruptResp));
     return true;
 }
 
@@ -73,15 +75,15 @@ free()
 {
     XYLog("%s\n", __PRETTY_FUNCTION__);
     if (m_pBulkWritePipe) {
-        m_pBulkWritePipe->abort();
+        m_pBulkWritePipe->abort(IOUSBHostPipe::kAbortSynchronous, kIOReturnAborted, NULL);
         OSSafeReleaseNULL(m_pBulkWritePipe);
     }
     if (m_pBulkReadPipe) {
-        m_pBulkReadPipe->abort();
+        m_pBulkReadPipe->abort(IOUSBHostPipe::kAbortSynchronous, kIOReturnAborted, NULL);
         OSSafeReleaseNULL(m_pBulkReadPipe);
     }
     if (m_pInterruptReadPipe) {
-        m_pInterruptReadPipe->abort();
+        m_pInterruptReadPipe->abort(IOUSBHostPipe::kAbortSynchronous, kIOReturnAborted, NULL);
         OSSafeReleaseNULL(m_pInterruptReadPipe);
     }
     if (mReadBuffer) {
@@ -211,23 +213,37 @@ void USBDeviceController::
 interruptHandler(void *owner, void *parameter, IOReturn status, uint32_t bytesTransferred)
 {
     USBDeviceController *controller = OSDynamicCast(USBDeviceController, (OSObject *)owner);
-    if (!controller || !parameter) {
+    if (!controller) {
         return;
     }
     switch (status) {
         case kIOReturnSuccess:
             break;
         case kIOReturnNotResponding:
-            controller->m_pInterruptReadPipe->clearStall(false);
+            if (controller->m_pInterruptReadPipe) {
+                controller->m_pInterruptReadPipe->clearStall(false);
+            }
         default:
             XYLog("%s status: %s (%d) len: %d\n", __FUNCTION__, controller->stringFromReturn(status), status, bytesTransferred);
             break;
     }
     
-    InterruptResp *resp = (InterruptResp *)parameter;
-    resp->status = status;
-    resp->dataLen = bytesTransferred;
-    IOLockWakeup(controller->_hciLock, controller, true);
+    /* The completion may fire after the requesting thread already timed out (or after the
+     * controller was torn down), so never write through a caller-provided pointer here.
+     * Results are stored in the member buffer and matched by request sequence number.
+     */
+    uintptr_t reqSeq = reinterpret_cast<uintptr_t>(parameter);
+    if (!controller->_hciLock) {
+        return;
+    }
+    IOLockLock(controller->_hciLock);
+    if (reqSeq == static_cast<uintptr_t>(controller->mInterruptSeq) && !controller->mInterruptResp.completed) {
+        controller->mInterruptResp.status = status;
+        controller->mInterruptResp.dataLen = bytesTransferred;
+        controller->mInterruptResp.completed = true;
+        IOLockWakeup(controller->_hciLock, &controller->mInterruptResp, true);
+    }
+    IOLockUnlock(controller->_hciLock);
 }
 
 IOReturn USBDeviceController::
@@ -235,13 +251,23 @@ interruptPipeRead(void *buf, uint32_t buf_size, uint32_t *size, uint32_t timeout
 {
     AbsoluteTime deadline;
     IOUSBHostCompletion comple;
-    InterruptResp interrupResp;
+    uint32_t reqSeq;
     
     clock_interval_to_deadline(timeout, kMillisecondScale, reinterpret_cast<uint64_t*> (&deadline));
-    memset(&interrupResp, 0, sizeof(interrupResp));
+    
+    IOLockLock(_hciLock);
+    if (++mInterruptSeq == 0) {
+        ++mInterruptSeq;
+    }
+    reqSeq = mInterruptSeq;
+    mInterruptResp.status = kIOReturnSuccess;
+    mInterruptResp.dataLen = 0;
+    mInterruptResp.completed = false;
+    IOLockUnlock(_hciLock);
+    
     comple.action = interruptHandler;
     comple.owner = this;
-    comple.parameter = &interrupResp;
+    comple.parameter = reinterpret_cast<void *>(static_cast<uintptr_t>(reqSeq));
     
     IOReturn ret = m_pInterruptReadPipe->io(mReadBuffer, (uint32_t)mReadBuffer->getLength(), &comple, 0);
     if (ret == kIOUSBPipeStalled) {
@@ -251,25 +277,36 @@ interruptPipeRead(void *buf, uint32_t buf_size, uint32_t *size, uint32_t timeout
     
     if (ret == kIOReturnSuccess) {
         IOLockLock(_hciLock);
-        if (IOLockSleepDeadline(_hciLock, this, deadline, THREAD_INTERRUPTIBLE) != THREAD_AWAKENED) {
+        while (!mInterruptResp.completed) {
+            int waitRes = IOLockSleepDeadline(_hciLock, &mInterruptResp, deadline, THREAD_INTERRUPTIBLE);
+            if (waitRes != THREAD_AWAKENED) {
+                break;
+            }
+        }
+        if (!mInterruptResp.completed) {
+            // Invalidate this request so a late completion cannot touch our state
+            if (++mInterruptSeq == 0) {
+                ++mInterruptSeq;
+            }
             IOLockUnlock(_hciLock);
-            m_pInterruptReadPipe->abort();
+            m_pInterruptReadPipe->abort(IOUSBHostPipe::kAbortSynchronous, kIOReturnAborted, NULL);
             XYLog("%s Timeout\n", __FUNCTION__);
             return kIOReturnTimeout;
         }
-        if (interrupResp.dataLen <= 0) {
+        uint32_t respLen = mInterruptResp.dataLen;
+        if (respLen == 0) {
             IOLockUnlock(_hciLock);
-            XYLog("%s invalid response size: %d\n", __FUNCTION__, interrupResp.dataLen);
+            XYLog("%s invalid response size: %d\n", __FUNCTION__, respLen);
             return kIOReturnError;
         }
-        if (buf && interrupResp.dataLen > buf_size) {
-            XYLog("%s buf size too small. buflen: %d act: %d\n", __FUNCTION__, buf_size, interrupResp.dataLen);
+        if (buf && respLen > buf_size) {
+            XYLog("%s buf size too small. buflen: %d act: %d\n", __FUNCTION__, buf_size, respLen);
         }
         if (buf) {
-            memcpy(buf, mReadBuffer->getBytesNoCopy(), min(interrupResp.dataLen, buf_size));
+            memcpy(buf, mReadBuffer->getBytesNoCopy(), min(respLen, buf_size));
         }
         if (size) {
-            *size = min(interrupResp.dataLen, buf_size);
+            *size = min(respLen, buf_size);
         }
         IOLockUnlock(_hciLock);
     } else {
