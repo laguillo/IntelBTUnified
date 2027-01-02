@@ -27,7 +27,9 @@ Un ID que no esté en la tabla se rechaza en vez de tratarse como Gen2 en silenc
 
 `fw/` contiene los ficheros que el driver sube al chip. Desde la 1.3.0 (estrenado en la 1.3.0b1), el `ibt-0041-0041.sfi` del AX210 viene de
 [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) (`BT_Solar_REL82251_23.50.26393.82251`, compilado el 2026-09-23,
-commit `52745e5d9b2b`). Hasta la 1.2.0 era la versión de octubre de 2023 que traía IntelBluetoothFirmware. El resto de ficheros son
+commit `52745e5d9b2b`). Hasta la 1.2.0 era la versión de octubre de 2023 que traía IntelBluetoothFirmware. Desde la 1.3.4b1, los `ibt-20-*`
+del AX200 también vienen de linux-firmware (`BT_CyclonePeak_A0_REL53636`, compilado el 2024-08-13; antes era una versión de diciembre
+de 2019, ver [#6](https://github.com/laguillo/IntelBTUnified/issues/6)); no se han probado aquí. El resto de ficheros son
 los que trae IntelBluetoothFirmware (actualizados allí por última vez en febrero de 2024).
 
 El chip conserva su firmware al reiniciar, así que un firmware nuevo solo se carga tras apagar del todo. Para ver cuál está
@@ -251,7 +253,7 @@ Makefile              compilación con clang + MacKernelSDK + cabeceras de Lilu
 - [IntelBluetoothFirmware / IntelBTPatcher](https://github.com/OpenIntelWireless/IntelBluetoothFirmware) — zxystd y OpenIntelWireless (GPL‑3.0).
 - [BlueToolFixup](https://github.com/acidanthera/BrcmPatchRAM) — Dhinak G y acidanthera.
 - [Lilu](https://github.com/acidanthera/Lilu) y [MacKernelSDK](https://github.com/acidanthera/MacKernelSDK) — acidanthera.
-- Firmwares Intel: redistribuibles bajo [`licenses/iwlwifi-firmware.txt`](licenses/iwlwifi-firmware.txt); el del AX210, que viene
+- Firmwares Intel: redistribuibles bajo [`licenses/iwlwifi-firmware.txt`](licenses/iwlwifi-firmware.txt); los del AX210 y el AX200, que vienen
   de linux-firmware, bajo [`licenses/LICENCE.ibt_firmware`](licenses/LICENCE.ibt_firmware), con los mismos términos.
 
 Este proyecto se distribuye bajo **GPL‑3.0‑only** ([`LICENSE`](LICENSE)), heredada de los proyectos originales.

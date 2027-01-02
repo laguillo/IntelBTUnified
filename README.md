@@ -27,8 +27,10 @@ An ID that is not in the table is rejected instead of being silently treated as 
 
 `fw/` holds the files the driver uploads to the chip. Since 1.3.0 (first in 1.3.0b1) the AX210's `ibt-0041-0041.sfi` comes from
 [linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) (`BT_Solar_REL82251_23.50.26393.82251`, built 2026-09-23,
-commit `52745e5d9b2b`). Up to 1.2.0 it was the October 2023 build that came with IntelBluetoothFirmware. The other files are the
-ones IntelBluetoothFirmware ships (last updated there in February 2024).
+commit `52745e5d9b2b`). Up to 1.2.0 it was the October 2023 build that came with IntelBluetoothFirmware. Since 1.3.4b1, the AX200's
+`ibt-20-*` files also come from linux-firmware (`BT_CyclonePeak_A0_REL53636`, built 2024-08-13; before, a December 2019 build, see
+[#6](https://github.com/laguillo/IntelBTUnified/issues/6)); they have not been tested here. The other files are the ones
+IntelBluetoothFirmware ships (last updated there in February 2024).
 
 The chip keeps its firmware across a restart, so a new firmware only loads after a full shutdown. To see which one is running:
 
@@ -242,7 +244,7 @@ Makefile                build with clang + MacKernelSDK + Lilu headers
 - [IntelBluetoothFirmware / IntelBTPatcher](https://github.com/OpenIntelWireless/IntelBluetoothFirmware) — zxystd and OpenIntelWireless (GPL‑3.0).
 - [BlueToolFixup](https://github.com/acidanthera/BrcmPatchRAM) — Dhinak G and acidanthera.
 - [Lilu](https://github.com/acidanthera/Lilu) and [MacKernelSDK](https://github.com/acidanthera/MacKernelSDK) — acidanthera.
-- Intel firmware: redistributable under [`licenses/iwlwifi-firmware.txt`](licenses/iwlwifi-firmware.txt); the AX210 file from
+- Intel firmware: redistributable under [`licenses/iwlwifi-firmware.txt`](licenses/iwlwifi-firmware.txt); the AX210 and AX200 files from
   linux-firmware under [`licenses/LICENCE.ibt_firmware`](licenses/LICENCE.ibt_firmware), with the same terms.
 
 This project is distributed under **GPL‑3.0‑only** ([`LICENSE`](LICENSE)), inherited from the original projects.
