@@ -6,7 +6,7 @@
 #   make dist      genera dist/IntelBTUnified-<version>-{AX210-AX211,full}.zip (para subir a GitHub Releases)
 
 NAME       := IntelBTUnified
-VERSION    := 1.3.3
+VERSION    := 1.3.4b1
 BUNDLE_ID  := local.$(NAME)
 FW         ?= *
 # Firmwares del zip AX210-AX211: el AX210 usa ibt-0041-0041; el AX211, ibt-0040-0041 o ibt-1040-0041 (issue #4).
